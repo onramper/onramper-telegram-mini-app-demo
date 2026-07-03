@@ -5,19 +5,47 @@ Reference Telegram bot that opens the Onramp Mini App with Onramper configuratio
 ## What this bot does
 
 - Handles `/start` and `/onramp` commands.
-- Builds a Mini App URL with Onramper query params (`apiKey`, `mode`, and optional extras).
-- Sends a Telegram `web_app` inline button that opens the Mini App.
-- Lets the frontend app forward those params to Onramper.
+- Builds a shareable `t.me` deep link with all Onramper params **base64url-encoded** into `startapp`.
+- Lets the Mini App decode `startapp` and forward those params to Onramper.
 
-## Implementation logic
+## How params travel
 
-1. Load env config (`BOT_TOKEN`, `ONRAMPER_API_KEY`, etc.).
-2. Validate required env vars at startup.
-3. Build URL:
-   - Base: `MINI_APP_BASE_URL`
-   - Required params: `apiKey`, `mode`
-   - Optional params: `ONRAMPER_EXTRA_PARAMS` merged without overriding required values
-4. On `/onramp`, send `InlineKeyboard().webApp("Open Onramper", url)`.
+The bot opens the Mini App via a shareable deep link:
+
+```
+https://t.me/<bot>/<app>?startapp=<encoded>
+```
+
+A `t.me` link can only carry the single `startapp` value, and Telegram
+restricts it to `A-Z a-z 0-9 _ -` and ~512 characters — no `=`, `&`, or `%`.
+So the bot base64url-encodes a JSON payload of params into `startapp`, and the
+Mini App (served at `tma.onramper.com`) decodes it back on launch.
+
+Before encoding, the params are a plain object of Onramper widget parameters —
+`apiKey` and `mode` plus any extras:
+
+```js
+{
+  apiKey: "pk_prod_...",     // Onramper publishable widget key
+  mode: "buy,sell,swap",     // enabled widget modes
+  defaultFiat: "EUR",        // any extra Onramper widget param
+  defaultCrypto: "eth",
+  ... any other widget query params
+}
+```
+
+```js
+// Encoding side (this bot — see encodeStartParam / buildShareableLink in index.js)
+const params = { apiKey: "pk_prod_...", mode: "buy,sell,swap", defaultFiat: "EUR" };
+const startParam = Buffer.from(JSON.stringify(params), "utf8")
+  .toString("base64")
+  .replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+const link = `https://t.me/OnramperBot/widget?startapp=${startParam}`;
+
+// Decoding side (the Mini App frontend)
+const json = atob(startParam.replace(/-/g, "+").replace(/_/g, "/"));
+const params = JSON.parse(json);
+```
 
 ## Prerequisites
 
@@ -47,31 +75,11 @@ npm run dev
 | ----------------------- | -------- | ------------------------------------------------------------- |
 | `BOT_TOKEN`             | yes      | Telegram bot token                                            |
 | `ONRAMPER_API_KEY`      | yes      | Onramper publishable widget key                               |
-| `MINI_APP_BASE_URL`     | yes      | URL of deployed root app (default included in `.env.example`) |
+| `BOT_USERNAME`          | yes      | Bot username without `@` (used to build the `t.me` deep link)  |
+| `MINI_APP_SHORT_NAME`   | yes      | Mini App short name set in @BotFather                          |
 | `ONRAMPER_MODE`         | no       | `buy`, `sell`, `swap`, or comma-separated list                |
 | `ONRAMPER_EXTRA_PARAMS` | no       | Extra widget params, e.g. `country=us&defaultFiat=USD`        |
-| `DEBUG_BOT`             | no       | Set `1` to log generated URL                                  |
-
-## Build your own bot and integrate with this app
-
-If you are implementing your own bot (any language/framework), keep this contract:
-
-1. **Host the app** and get a public URL (this repo root app).
-2. **Create Mini App URL** in your bot backend:
-   - `https://tma.onramper.com/?apiKey=<ONRAMPER_KEY>&mode=buy,sell,swap`
-   - Optionally append Onramper params (`defaultFiat`, `defaultCrypto`, etc.) from [Onramper supported widget parameters](https://docs.onramper.com/docs/supported-widget-parameters).
-3. **Send Telegram Web App button** from your bot command handler with that URL.
-4. **Do not open Onramper directly from the bot** if you want app-level control; open your Mini App URL so it can forward params consistently.
-
-Minimal integration pseudo-flow:
-
-```text
-User sends /onramp
--> Bot builds mini-app URL with query params
--> Bot returns web_app button
--> Telegram opens mini app
--> Mini app redirects to buy.onramper.com with same params
-```
+| `DEBUG_BOT`             | no       | Set `1` to log the generated link                             |
 
 ## Supported widget params
 

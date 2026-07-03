@@ -1,12 +1,13 @@
-/* global process */
+/* global process, Buffer */
 import "dotenv/config";
-import { Bot, InlineKeyboard } from "grammy";
+import { Bot } from "grammy";
 
 const BOT_TOKEN = process.env.BOT_TOKEN;
 const ONRAMPER_API_KEY = process.env.ONRAMPER_API_KEY;
-const MINI_APP_BASE_URL = process.env.MINI_APP_BASE_URL?.replace(/\/$/, "");
 const ONRAMPER_MODE = process.env.ONRAMPER_MODE || "buy,sell,swap";
 const ONRAMPER_EXTRA_PARAMS = process.env.ONRAMPER_EXTRA_PARAMS || "";
+const BOT_USERNAME = process.env.BOT_USERNAME?.replace(/^@/, "");
+const MINI_APP_SHORT_NAME = process.env.MINI_APP_SHORT_NAME;
 
 if (!BOT_TOKEN) {
   console.error(
@@ -22,46 +23,65 @@ if (!ONRAMPER_API_KEY) {
   process.exit(1);
 }
 
-if (!MINI_APP_BASE_URL) {
+if (!BOT_USERNAME || !MINI_APP_SHORT_NAME) {
   console.error(
-    "Missing MINI_APP_BASE_URL. Set your deployed mini app URL in bot/.env",
+    "Missing BOT_USERNAME and/or MINI_APP_SHORT_NAME. Set them in bot/.env to build shareable links.",
   );
   process.exit(1);
 }
 
+// Telegram's `startapp` value only allows [A-Za-z0-9_-] and ~512 chars, so it
+// cannot carry a raw `?apiKey=...&mode=...` query string. Encode the params as
+// base64url-of-JSON. The mini app decodes this back in `decodeStartParam()`
+// (see the frontend served at tma.onramper.com).
+function encodeStartParam(params) {
+  const json = JSON.stringify(params);
+  const encoded = Buffer.from(json, "utf8")
+    .toString("base64")
+    .replace(/\+/g, "-")
+    .replace(/\//g, "_")
+    .replace(/=+$/, "");
+
+  if (encoded.length > 512) {
+    throw new Error(
+      `startapp payload is ${encoded.length} chars (max 512). Use shorter keys/values.`,
+    );
+  }
+  return encoded;
+}
+
 /**
- * Build the mini-app URL for Telegram.
- * The React wrapper receives these params and forwards them to Onramper.
+ * Build a shareable deep link: https://t.me/<bot>/<app>?startapp=<encoded>.
+ * A shared t.me link can only pass the single `startapp` value, so all
+ * Onramper params are base64url-encoded into it.
  */
-function buildMiniAppUrl() {
-  const params = new URLSearchParams({
+function buildShareableLink() {
+  const startParam = encodeStartParam({
     apiKey: ONRAMPER_API_KEY,
     mode: ONRAMPER_MODE,
+    ...Object.fromEntries(new URLSearchParams(ONRAMPER_EXTRA_PARAMS)),
   });
 
-  // Allows generic params from bot backend, e.g. country=us&defaultFiat=USD
-  const extraParams = new URLSearchParams(ONRAMPER_EXTRA_PARAMS);
-  for (const [key, value] of extraParams.entries()) {
-    if (!params.has(key)) params.set(key, value);
-  }
-
-  return `${MINI_APP_BASE_URL}/?${params.toString()}`;
+  return `https://t.me/${BOT_USERNAME}/${MINI_APP_SHORT_NAME}?startapp=${startParam}`;
 }
 
 const bot = new Bot(BOT_TOKEN);
 
 bot.command("start", async (ctx) => {
-  await ctx.reply("Welcome! Use /onramp to open the on-ramp widget.");
+  await ctx.reply("Welcome! Use /onramp to get your shareable on-ramp link.");
 });
 
 bot.command("onramp", async (ctx) => {
-  const url = buildMiniAppUrl();
-  const keyboard = new InlineKeyboard().webApp("Open Onramper", url);
-  await ctx.reply("Tap below to buy or sell crypto.", {
-    reply_markup: keyboard,
-  });
-  if (process.env.DEBUG_BOT === "1") {
-    console.log("[/onramp] Mini app URL:", url);
+  try {
+    const link = buildShareableLink();
+    await ctx.reply(
+      `Shareable deep link (params are base64url-encoded into startapp):\n\n${link}`,
+    );
+    if (process.env.DEBUG_BOT === "1") {
+      console.log("[/onramp] Shareable link:", link);
+    }
+  } catch (err) {
+    await ctx.reply(err.message);
   }
 });
 
